@@ -1,0 +1,147 @@
+# CI Pipeline for Microsoft Fabric
+# Triggers on push to main/develop branches
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    exclude:
+      - README.md
+      - docs/*
+
+pr:
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: 'windows-latest'
+
+variables:
+  - group: 'Fabric-Common-Config'
+  - name: buildConfiguration
+    value: 'Release'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate Code and Configuration'
+    jobs:
+      - job: ValidateCode
+        displayName: 'Code Validation'
+        steps:
+          - task: PowerShell@2
+            displayName: 'Validate PowerShell Scripts'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $scripts = Get-ChildItem -Path "$(Build.SourcesDirectory)\scripts" -Filter "*.ps1" -Recurse
+                foreach ($script in $scripts) {
+                  Write-Host "Validating: $($script.FullName)"
+                  $errors = $null
+                  $null = [System.Management.Automation.PSParser]::Tokenize((Get-Content $script.FullName -Raw), [ref]$errors)
+                  if ($errors) {
+                    Write-Error "Syntax errors found in $($script.Name)"
+                    $errors | ForEach-Object { Write-Error $_ }
+                    exit 1
+                  }
+                }
+                Write-Host "All PowerShell scripts validated successfully"
+
+          - task: PowerShell@2
+            displayName: 'Validate JSON Configuration'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $configFiles = Get-ChildItem -Path "$(Build.SourcesDirectory)\config" -Filter "*.json" -Recurse
+                foreach ($file in $configFiles) {
+                  Write-Host "Validating: $($file.FullName)"
+                  try {
+                    $null = Get-Content $file.FullName -Raw | ConvertFrom-Json
+                    Write-Host "✓ $($file.Name) is valid JSON"
+                  }
+                  catch {
+                    Write-Error "Invalid JSON in $($file.Name): $_"
+                    exit 1
+                  }
+                }
+
+  - stage: Export
+    displayName: 'Export Fabric Assets'
+    dependsOn: Validate
+    condition: succeeded()
+    jobs:
+      - job: ExportAssets
+        displayName: 'Export Workspace Assets'
+        steps:
+          - task: AzurePowerShell@5
+            displayName: 'Authenticate to Azure'
+            inputs:
+              azureSubscription: '$(AzureServiceConnection)'
+              ScriptType: 'InlineScript'
+              Inline: |
+                Write-Host "Authenticated to Azure"
+                az account show
+
+          - task: PowerShell@2
+            displayName: 'Export Fabric Workspace'
+            inputs:
+              targetType: 'filePath'
+              filePath: '$(Build.SourcesDirectory)/scripts/Export-FabricWorkspace.ps1'
+              arguments: >
+                -WorkspaceId "$(FABRIC_WORKSPACE_ID)"
+                -OutputPath "$(Build.ArtifactStagingDirectory)/fabric-assets"
+                -TenantId "$(AZURE_TENANT_ID)"
+                -ClientId "$(AZURE_CLIENT_ID)"
+                -ClientSecret "$(AZURE_CLIENT_SECRET)"
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Exported Assets'
+            inputs:
+              pathToPublish: '$(Build.ArtifactStagingDirectory)/fabric-assets'
+              artifactName: 'fabric-assets'
+              publishLocation: 'Container'
+
+  - stage: Build
+    displayName: 'Build and Package'
+    dependsOn: Export
+    condition: succeeded()
+    jobs:
+      - job: PackageArtifacts
+        displayName: 'Package Deployment Artifacts'
+        steps:
+          - task: DownloadBuildArtifacts@0
+            displayName: 'Download Exported Assets'
+            inputs:
+              buildType: 'current'
+              downloadType: 'specific'
+              itemPattern: 'fabric-assets/**'
+              downloadPath: '$(Build.ArtifactStagingDirectory)'
+
+          - task: PowerShell@2
+            displayName: 'Create Deployment Package'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $packagePath = "$(Build.ArtifactStagingDirectory)/deployment-package"
+                New-Item -ItemType Directory -Path $packagePath -Force | Out-Null
+                
+                # Copy assets
+                Copy-Item -Path "$(Build.ArtifactStagingDirectory)/fabric-assets/*" -Destination $packagePath -Recurse -Force
+                
+                # Copy scripts
+                Copy-Item -Path "$(Build.SourcesDirectory)/scripts/*" -Destination "$packagePath/scripts" -Recurse -Force
+                
+                # Copy configs
+                Copy-Item -Path "$(Build.SourcesDirectory)/config/*" -Destination "$packagePath/config" -Recurse -Force
+                
+                Write-Host "Deployment package created at: $packagePath"
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Deployment Package'
+            inputs:
+              pathToPublish: '$(Build.ArtifactStagingDirectory)/deployment-package'
+              artifactName: 'deployment-package'
+              publishLocation: 'Container'

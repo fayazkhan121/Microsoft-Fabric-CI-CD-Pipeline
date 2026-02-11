@@ -1,0 +1,19 @@
+{
+  "workspaceId": "your-test-workspace-id",
+  "capacityId": "your-test-capacity-id",
+  "region": "East US 2",
+  "description": "Test environment configuration",
+  "parameters": {
+    "dataSource": "test-sql-server.database.windows.net",
+    "databaseName": "TestDatabase",
+    "storageAccount": "teststorageaccount",
+    "containerName": "test-data",
+    "dataLakePath": "abfss://test@teststorageaccount.dfs.core.windows.net/",
+    "sqlConnectionString": "Server=test-sql-server.database.windows.net;Database=TestDatabase;Authentication=Active Directory Service Principal"
+  },
+  "settings": {
+    "enableDataLineage": true,
+    "enableDataQuality": true,
+    "retentionDays": 90
+  }
+}

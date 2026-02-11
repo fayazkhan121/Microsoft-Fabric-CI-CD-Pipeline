@@ -1,0 +1,57 @@
+# Azure and Secrets
+*.publishsettings
+*.pfx
+*.key
+*.crt
+*.pem
+*.secret
+secrets/
+*.env
+.env.local
+
+# PowerShell
+*.ps1xml
+*.psm1
+*.psd1
+
+# Exports and Artifacts
+exports/
+test-export/
+*.zip
+*.tar.gz
+artifacts/
+deployment-package/
+
+# Logs
+*.log
+logs/
+*.csv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+*.backup
+
+# Configuration overrides (keep templates, ignore actual configs with secrets)
+config/environments/*.json.local
+config/*.local.json
+
+# Azure CLI
+.azure/
+
+# Test outputs
+test-results/
+coverage/

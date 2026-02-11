@@ -1,0 +1,19 @@
+{
+  "workspaceId": "your-dev-workspace-id",
+  "capacityId": "your-dev-capacity-id",
+  "region": "East US 2",
+  "description": "Development environment configuration",
+  "parameters": {
+    "dataSource": "dev-sql-server.database.windows.net",
+    "databaseName": "DevDatabase",
+    "storageAccount": "devstorageaccount",
+    "containerName": "dev-data",
+    "dataLakePath": "abfss://dev@devstorageaccount.dfs.core.windows.net/",
+    "sqlConnectionString": "Server=dev-sql-server.database.windows.net;Database=DevDatabase;Authentication=Active Directory Service Principal"
+  },
+  "settings": {
+    "enableDataLineage": true,
+    "enableDataQuality": false,
+    "retentionDays": 30
+  }
+}

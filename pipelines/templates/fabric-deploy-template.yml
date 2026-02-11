@@ -1,0 +1,101 @@
+# Reusable template for Fabric deployment
+# Parameters:
+#   environment: Target environment name (Dev, Test, Production)
+#   artifactVersion: Version of artifacts to deploy
+
+parameters:
+  - name: environment
+    type: string
+  - name: artifactVersion
+    type: string
+    default: 'latest'
+
+steps:
+  - task: AzurePowerShell@5
+    displayName: 'Authenticate to Azure'
+    inputs:
+      azureSubscription: '$(AzureServiceConnection)'
+      ScriptType: 'InlineScript'
+      Inline: |
+        Write-Host "Authenticating to Azure..."
+        az login --service-principal `
+          --username "$(AZURE_CLIENT_ID)" `
+          --password "$(AZURE_CLIENT_SECRET)" `
+          --tenant "$(AZURE_TENANT_ID)"
+        
+        Write-Host "Setting Azure context..."
+        az account set --subscription "$(AZURE_SUBSCRIPTION_ID)"
+        
+        Write-Host "Authenticated successfully"
+        az account show
+
+  - task: PowerShell@2
+    displayName: 'Download Deployment Artifacts'
+    inputs:
+      targetType: 'inline'
+      script: |
+        $artifactPath = "$(Pipeline.Workspace)/deployment-package"
+        if ("${{ parameters.artifactVersion }}" -eq "latest") {
+          Write-Host "Downloading latest artifacts..."
+          # Download from latest successful build
+          $buildId = "$(Build.BuildId)"
+        } else {
+          Write-Host "Downloading artifacts from version: ${{ parameters.artifactVersion }}"
+          $buildId = "${{ parameters.artifactVersion }}"
+        }
+        
+        # In a real scenario, you would download from artifact feed
+        # For now, we'll use the current build artifacts
+        Write-Host "Artifact path: $artifactPath"
+
+  - task: PowerShell@2
+    displayName: 'Load Environment Configuration'
+    inputs:
+      targetType: 'inline'
+      script: |
+        $envConfigPath = "$(Pipeline.Workspace)/deployment-package/config/environments/${{ lower(parameters.environment) }}.json"
+        if (Test-Path $envConfigPath) {
+          $envConfig = Get-Content $envConfigPath -Raw | ConvertFrom-Json
+          Write-Host "Loaded configuration for ${{ parameters.environment }}"
+          Write-Host "Workspace ID: $($envConfig.workspaceId)"
+          Write-Host "Capacity ID: $($envConfig.capacityId)"
+        } else {
+          Write-Error "Environment configuration not found: $envConfigPath"
+          exit 1
+        }
+
+  - task: PowerShell@2
+    displayName: 'Deploy Fabric Assets'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Deploy-FabricAssets.ps1'
+      arguments: >
+        -Environment "${{ parameters.environment }}"
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -ArtifactPath "$(Pipeline.Workspace)/deployment-package"
+        -ConfigPath "$(Pipeline.Workspace)/deployment-package/config/environments/${{ lower(parameters.environment) }}.json"
+
+  - task: PowerShell@2
+    displayName: 'Validate Deployment'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Validate-FabricDeployment.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+
+  - task: PowerShell@2
+    displayName: 'Deployment Summary'
+    inputs:
+      targetType: 'inline'
+      script: |
+        Write-Host "=========================================="
+        Write-Host "Deployment to ${{ parameters.environment }} completed successfully"
+        Write-Host "Workspace ID: $(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        Write-Host "Deployment Time: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+        Write-Host "=========================================="

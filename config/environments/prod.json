@@ -1,0 +1,19 @@
+{
+  "workspaceId": "your-prod-workspace-id",
+  "capacityId": "your-prod-capacity-id",
+  "region": "East US 2",
+  "description": "Production environment configuration",
+  "parameters": {
+    "dataSource": "prod-sql-server.database.windows.net",
+    "databaseName": "ProdDatabase",
+    "storageAccount": "prodstorageaccount",
+    "containerName": "prod-data",
+    "dataLakePath": "abfss://prod@prodstorageaccount.dfs.core.windows.net/",
+    "sqlConnectionString": "Server=prod-sql-server.database.windows.net;Database=ProdDatabase;Authentication=Active Directory Service Principal"
+  },
+  "settings": {
+    "enableDataLineage": true,
+    "enableDataQuality": true,
+    "retentionDays": 365
+  }
+}

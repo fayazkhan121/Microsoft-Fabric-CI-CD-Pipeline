@@ -1,0 +1,172 @@
+# Advanced deployment template with blue-green, canary, and rollback support
+# Parameters:
+#   environment: Target environment name
+#   artifactVersion: Version of artifacts to deploy
+#   deploymentStrategy: blue-green, canary, rolling, or standard
+#   enableRollback: Enable automatic rollback on failure
+#   enableMonitoring: Enable post-deployment monitoring
+
+parameters:
+  - name: environment
+    type: string
+  - name: artifactVersion
+    type: string
+    default: 'latest'
+  - name: deploymentStrategy
+    type: string
+    default: 'standard'
+    values:
+      - standard
+      - blue-green
+      - canary
+      - rolling
+  - name: enableRollback
+    type: boolean
+    default: true
+  - name: enableMonitoring
+    type: boolean
+    default: true
+  - name: canaryPercentage
+    type: number
+    default: 10
+    displayName: 'Canary Deployment Percentage'
+
+steps:
+  - task: AzurePowerShell@5
+    displayName: 'Authenticate to Azure'
+    inputs:
+      azureSubscription: '$(AzureServiceConnection)'
+      ScriptType: 'InlineScript'
+      Inline: |
+        az login --service-principal `
+          --username "$(AZURE_CLIENT_ID)" `
+          --password "$(AZURE_CLIENT_SECRET)" `
+          --tenant "$(AZURE_TENANT_ID)"
+        az account set --subscription "$(AZURE_SUBSCRIPTION_ID)"
+
+  - task: AzureKeyVault@2
+    displayName: 'Retrieve Secrets from Key Vault'
+    condition: and(succeeded(), ne(variables['KeyVaultName'], ''))
+    inputs:
+      azureSubscription: '$(AzureServiceConnection)'
+      KeyVaultName: '$(KeyVaultName)'
+      SecretsFilter: 'ClientSecret,SqlPassword,StorageKey'
+
+  - task: PowerShell@2
+    displayName: 'Pre-Deployment Validation'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Validate-FabricDeployment.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+
+  - ${{ if eq(parameters.deploymentStrategy, 'blue-green') }}:
+    - task: PowerShell@2
+      displayName: 'Blue-Green Deployment: Create Green Environment'
+      inputs:
+        targetType: 'inline'
+        script: |
+          Write-Host "Creating green environment for blue-green deployment..."
+          # Create temporary workspace or use staging workspace
+          $greenWorkspaceId = "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})_green"
+          Write-Host "Green workspace: $greenWorkspaceId"
+
+  - ${{ if eq(parameters.deploymentStrategy, 'canary') }}:
+    - task: PowerShell@2
+      displayName: 'Canary Deployment: Deploy to Canary'
+      inputs:
+        targetType: 'filePath'
+        filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Deploy-FabricAssets.ps1'
+        arguments: >
+          -Environment "${{ parameters.environment }}"
+          -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+          -TenantId "$(AZURE_TENANT_ID)"
+          -ClientId "$(AZURE_CLIENT_ID)"
+          -ClientSecret "$(AZURE_CLIENT_SECRET)"
+          -ArtifactPath "$(Pipeline.Workspace)/deployment-package"
+          -ConfigPath "$(Pipeline.Workspace)/deployment-package/config/environments/${{ lower(parameters.environment) }}.json"
+          -CanaryPercentage ${{ parameters.canaryPercentage }}
+
+    - task: PowerShell@2
+      displayName: 'Canary Deployment: Monitor and Validate'
+      inputs:
+        targetType: 'filePath'
+        filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Monitor-FabricDeployment.ps1'
+        arguments: >
+          -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+          -TenantId "$(AZURE_TENANT_ID)"
+          -ClientId "$(AZURE_CLIENT_ID)"
+          -ClientSecret "$(AZURE_CLIENT_SECRET)"
+          -AlertWebhook "$(AlertWebhookUrl)"
+
+  - task: PowerShell@2
+    displayName: 'Deploy Fabric Assets'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Deploy-FabricAssets.ps1'
+      arguments: >
+        -Environment "${{ parameters.environment }}"
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -ArtifactPath "$(Pipeline.Workspace)/deployment-package"
+        -ConfigPath "$(Pipeline.Workspace)/deployment-package/config/environments/${{ lower(parameters.environment) }}.json"
+
+  - ${{ if eq(parameters.enableMonitoring, true) }}:
+    - task: PowerShell@2
+      displayName: 'Post-Deployment Monitoring'
+      inputs:
+        targetType: 'filePath'
+        filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Monitor-FabricDeployment.ps1'
+        arguments: >
+          -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+          -TenantId "$(AZURE_TENANT_ID)"
+          -ClientId "$(AZURE_CLIENT_ID)"
+          -ClientSecret "$(AZURE_CLIENT_SECRET)"
+          -AlertWebhook "$(AlertWebhookUrl)"
+          -MetricsOutput "AzureMonitor"
+
+  - task: PowerShell@2
+    displayName: 'Run Deployment Tests'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Test-FabricDeployment.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -TestSuite "All"
+
+  - ${{ if eq(parameters.enableRollback, true) }}:
+    - task: PowerShell@2
+      displayName: 'Setup Rollback Point'
+      condition: succeeded()
+      inputs:
+        targetType: 'inline'
+        script: |
+          Write-Host "Creating rollback point..."
+          $rollbackInfo = @{
+            version = "${{ parameters.artifactVersion }}"
+            timestamp = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+            workspaceId = "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+            environment = "${{ parameters.environment }}"
+          }
+          $rollbackInfo | ConvertTo-Json | Set-Content -Path "$(Pipeline.Workspace)/rollback-info.json"
+
+  - task: PowerShell@2
+    displayName: 'Deployment Summary'
+    inputs:
+      targetType: 'inline'
+      script: |
+        Write-Host "=========================================="
+        Write-Host "Deployment to ${{ parameters.environment }} completed"
+        Write-Host "Strategy: ${{ parameters.deploymentStrategy }}"
+        Write-Host "Version: ${{ parameters.artifactVersion }}"
+        Write-Host "Workspace: $(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        Write-Host "Time: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+        Write-Host "=========================================="

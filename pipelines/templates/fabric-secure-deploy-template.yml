@@ -1,0 +1,166 @@
+# Security-hardened deployment template
+# Includes: input validation, security scanning, audit logging, secret management
+
+parameters:
+  - name: environment
+    type: string
+  - name: artifactVersion
+    type: string
+    default: 'latest'
+  - name: enableSecurityScan
+    type: boolean
+    default: true
+  - name: enableInputValidation
+    type: boolean
+    default: true
+  - name: enableAuditLogging
+    type: boolean
+    default: true
+
+steps:
+  - task: AzurePowerShell@5
+    displayName: 'Authenticate to Azure (Secure)'
+    inputs:
+      azureSubscription: '$(AzureServiceConnection)'
+      ScriptType: 'InlineScript'
+      Inline: |
+        Write-Host "Authenticating with secure credentials..."
+        az login --service-principal `
+          --username "$(AZURE_CLIENT_ID)" `
+          --password "$(AZURE_CLIENT_SECRET)" `
+          --tenant "$(AZURE_TENANT_ID)"
+        
+        # Verify authentication
+        $account = az account show | ConvertFrom-Json
+        Write-Host "Authenticated as: $($account.user.name)"
+        Write-Host "Subscription: $($account.name)"
+
+  - task: AzureKeyVault@2
+    displayName: 'Retrieve Secrets from Key Vault'
+    condition: and(succeeded(), ne(variables['KeyVaultName'], ''))
+    inputs:
+      azureSubscription: '$(AzureServiceConnection)'
+      KeyVaultName: '$(KeyVaultName)'
+      SecretsFilter: 'ClientSecret,SqlPassword,StorageKey,ApiKey'
+      RunAsPreJob: false
+
+  - task: PowerShell@2
+    displayName: 'Validate Input Parameters'
+    condition: eq('${{ parameters.enableInputValidation }}', true)
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Validate-Input.ps1'
+      arguments: >
+        -Input "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -InputType "GUID"
+
+  - task: PowerShell@2
+    displayName: 'Pre-Deployment Security Scan'
+    condition: and(succeeded(), eq('${{ parameters.enableSecurityScan }}', true))
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Security-ScanFabric.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -ScanLevel "Comprehensive"
+        -ComplianceFramework "All"
+
+  - task: PowerShell@2
+    displayName: 'Create Backup Before Deployment'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Backup-FabricWorkspace.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -BackupPath "$(Pipeline.Workspace)/backups"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -EncryptBackup
+        -CompressionLevel "Optimal"
+
+  - task: PowerShell@2
+    displayName: 'Deploy Fabric Assets (Secure)'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Deploy-FabricAssets.ps1'
+      arguments: >
+        -Environment "${{ parameters.environment }}"
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -ArtifactPath "$(Pipeline.Workspace)/deployment-package"
+        -ConfigPath "$(Pipeline.Workspace)/deployment-package/config/environments/${{ lower(parameters.environment) }}.json"
+
+  - task: PowerShell@2
+    displayName: 'Post-Deployment Security Scan'
+    condition: and(succeeded(), eq('${{ parameters.enableSecurityScan }}', true))
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Security-ScanFabric.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -ScanLevel "Standard"
+        -ComplianceFramework "All"
+
+  - task: PowerShell@2
+    displayName: 'Run Security Tests'
+    inputs:
+      targetType: 'filePath'
+      filePath: '$(Pipeline.Workspace)/deployment-package/scripts/Test-FabricDeployment.ps1'
+      arguments: >
+        -WorkspaceId "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+        -TenantId "$(AZURE_TENANT_ID)"
+        -ClientId "$(AZURE_CLIENT_ID)"
+        -ClientSecret "$(AZURE_CLIENT_SECRET)"
+        -TestSuite "Security"
+
+  - task: PowerShell@2
+    displayName: 'Create Audit Log Entry'
+    condition: eq('${{ parameters.enableAuditLogging }}', true)
+    inputs:
+      targetType: 'inline'
+      script: |
+        $auditLog = @{
+          timestamp = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+          pipelineRunId = "$(Build.BuildId)"
+          environment = "${{ parameters.environment }}"
+          version = "${{ parameters.artifactVersion }}"
+          workspaceId = "$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})"
+          triggeredBy = "$(Build.RequestedFor)"
+          securityScanEnabled = ${{ parameters.enableSecurityScan }}
+          inputValidationEnabled = ${{ parameters.enableInputValidation }}
+          status = "Success"
+        }
+        
+        $logPath = "$(Pipeline.Workspace)/audit-logs/audit-$(Get-Date -Format 'yyyyMMdd-HHmmss').json"
+        $logDir = Split-Path -Parent $logPath
+        if (-not (Test-Path $logDir)) {
+          New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+        }
+        $auditLog | ConvertTo-Json -Depth 10 | Set-Content -Path $logPath -Encoding UTF8
+        
+        Write-Host "Audit log created: $logPath"
+
+  - task: PublishBuildArtifacts@1
+    displayName: 'Publish Security Scan Results'
+    condition: always()
+    inputs:
+      pathToPublish: '$(Pipeline.Workspace)/security-scans'
+      artifactName: 'security-scan-results'
+      publishLocation: 'Container'
+
+  - task: PublishBuildArtifacts@1
+    displayName: 'Publish Audit Logs'
+    condition: always()
+    inputs:
+      pathToPublish: '$(Pipeline.Workspace)/audit-logs'
+      artifactName: 'audit-logs'
+      publishLocation: 'Container'

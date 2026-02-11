@@ -1,0 +1,25 @@
+{
+  "fabricApiBaseUrl": "https://api.fabric.microsoft.com/v1",
+  "powerBiApiBaseUrl": "https://api.powerbi.com",
+  "defaultTimeout": 300,
+  "retryPolicy": {
+    "maxRetries": 3,
+    "retryDelaySeconds": 5
+  },
+  "supportedAssetTypes": [
+    "Lakehouse",
+    "Warehouse",
+    "Pipeline",
+    "Notebook",
+    "SemanticModel",
+    "Report",
+    "Dataflow",
+    "Dataset"
+  ],
+  "deploymentSettings": {
+    "skipExistingItems": true,
+    "updateExistingItems": false,
+    "validateBeforeDeploy": true,
+    "createBackup": true
+  }
+}

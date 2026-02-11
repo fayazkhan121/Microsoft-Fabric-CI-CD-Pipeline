@@ -1,0 +1,235 @@
+# Security-hardened CI Pipeline
+# Includes: security scanning, secret detection, compliance checks
+
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    exclude:
+      - README.md
+      - docs/*
+
+pr:
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: 'windows-latest'
+
+variables:
+  - group: 'Fabric-Common-Config'
+  - name: buildConfiguration
+    value: 'Release'
+
+stages:
+  - stage: SecurityScan
+    displayName: 'Security Scanning'
+    jobs:
+      - job: SecretDetection
+        displayName: 'Secret Detection'
+        steps:
+          - task: PowerShell@2
+            displayName: 'Scan for Exposed Secrets'
+            inputs:
+              targetType: 'inline'
+              script: |
+                Write-Host "Scanning for exposed secrets..."
+                $secretPatterns = @(
+                  'password\s*=\s*["\']?[^"\'\s]+',
+                  'secret\s*=\s*["\']?[^"\'\s]+',
+                  'key\s*=\s*["\']?[^"\'\s]+',
+                  'token\s*=\s*["\']?[^"\'\s]+',
+                  'connectionstring\s*=\s*["\']?[^"\'\s]+'
+                )
+                
+                $files = Get-ChildItem -Path "$(Build.SourcesDirectory)" -Recurse -Include *.ps1,*.yml,*.yaml,*.json,*.md
+                $foundSecrets = $false
+                
+                foreach ($file in $files) {
+                  $content = Get-Content $file.FullName -Raw
+                  foreach ($pattern in $secretPatterns) {
+                    if ($content -match $pattern) {
+                      Write-Warning "Potential secret found in $($file.Name): $($matches[0])"
+                      $foundSecrets = $true
+                    }
+                  }
+                }
+                
+                if ($foundSecrets) {
+                  Write-Error "Potential secrets detected in code. Please use Key Vault instead."
+                  exit 1
+                }
+                else {
+                  Write-Host "✓ No secrets detected"
+                }
+
+          - task: PowerShell@2
+            displayName: 'Validate Configuration Files'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $configFiles = Get-ChildItem -Path "$(Build.SourcesDirectory)\config" -Filter "*.json" -Recurse
+                foreach ($file in $configFiles) {
+                  Write-Host "Validating: $($file.FullName)"
+                  try {
+                    $config = Get-Content $file.FullName -Raw | ConvertFrom-Json
+                    
+                    # Check for hardcoded secrets
+                    $configJson = $config | ConvertTo-Json -Depth 10
+                    if ($configJson -match 'password|secret|key|token') {
+                      Write-Warning "Potential secret in configuration file: $($file.Name)"
+                    }
+                    
+                    Write-Host "✓ $($file.Name) is valid"
+                  }
+                  catch {
+                    Write-Error "Invalid JSON in $($file.Name): $_"
+                    exit 1
+                  }
+                }
+
+  - stage: Validate
+    displayName: 'Validate Code and Configuration'
+    dependsOn: SecurityScan
+    condition: succeeded()
+    jobs:
+      - job: ValidateCode
+        displayName: 'Code Validation'
+        steps:
+          - task: PowerShell@2
+            displayName: 'Validate PowerShell Scripts'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $scripts = Get-ChildItem -Path "$(Build.SourcesDirectory)\scripts" -Filter "*.ps1" -Recurse
+                foreach ($script in $scripts) {
+                  Write-Host "Validating: $($script.FullName)"
+                  $errors = $null
+                  $null = [System.Management.Automation.PSParser]::Tokenize((Get-Content $script.FullName -Raw), [ref]$errors)
+                  if ($errors) {
+                    Write-Error "Syntax errors found in $($script.Name)"
+                    $errors | ForEach-Object { Write-Error $_ }
+                    exit 1
+                  }
+                }
+                Write-Host "✓ All PowerShell scripts validated successfully"
+
+          - task: PowerShell@2
+            displayName: 'Input Validation Check'
+            inputs:
+              targetType: 'inline'
+              script: |
+                # Verify input validation is used in deployment scripts
+                $deployScript = Get-Content "$(Build.SourcesDirectory)\scripts\Deploy-FabricAssets.ps1" -Raw
+                if ($deployScript -notmatch 'Validate-Input') {
+                  Write-Warning "Input validation not found in deployment script"
+                }
+                else {
+                  Write-Host "✓ Input validation found"
+                }
+
+  - stage: Export
+    displayName: 'Export Fabric Assets'
+    dependsOn: Validate
+    condition: succeeded()
+    jobs:
+      - job: ExportAssets
+        displayName: 'Export Workspace Assets'
+        steps:
+          - task: AzurePowerShell@5
+            displayName: 'Authenticate to Azure'
+            inputs:
+              azureSubscription: '$(AzureServiceConnection)'
+              ScriptType: 'InlineScript'
+              Inline: |
+                Write-Host "Authenticated to Azure"
+                az account show
+
+          - task: PowerShell@2
+            displayName: 'Export Fabric Workspace'
+            inputs:
+              targetType: 'filePath'
+              filePath: '$(Build.SourcesDirectory)/scripts/Export-FabricWorkspace.ps1'
+              arguments: >
+                -WorkspaceId "$(FABRIC_WORKSPACE_ID)"
+                -OutputPath "$(Build.ArtifactStagingDirectory)/fabric-assets"
+                -TenantId "$(AZURE_TENANT_ID)"
+                -ClientId "$(AZURE_CLIENT_ID)"
+                -ClientSecret "$(AZURE_CLIENT_SECRET)"
+
+          - task: PowerShell@2
+            displayName: 'Scan Exported Assets for Secrets'
+            inputs:
+              targetType: 'inline'
+              script: |
+                Write-Host "Scanning exported assets for secrets..."
+                $assets = Get-ChildItem -Path "$(Build.ArtifactStagingDirectory)/fabric-assets" -Recurse -File
+                $foundSecrets = $false
+                
+                foreach ($asset in $assets) {
+                  $content = Get-Content $asset.FullName -Raw -ErrorAction SilentlyContinue
+                  if ($content -match 'password|secret|key|token|connectionstring') {
+                    Write-Warning "Potential secret in exported asset: $($asset.Name)"
+                    $foundSecrets = $true
+                  }
+                }
+                
+                if ($foundSecrets) {
+                  Write-Warning "Potential secrets found in exported assets. Review before deployment."
+                }
+                else {
+                  Write-Host "✓ No secrets detected in exported assets"
+                }
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Exported Assets'
+            inputs:
+              pathToPublish: '$(Build.ArtifactStagingDirectory)/fabric-assets'
+              artifactName: 'fabric-assets'
+              publishLocation: 'Container'
+
+  - stage: Build
+    displayName: 'Build and Package'
+    dependsOn: Export
+    condition: succeeded()
+    jobs:
+      - job: PackageArtifacts
+        displayName: 'Package Deployment Artifacts'
+        steps:
+          - task: DownloadBuildArtifacts@0
+            displayName: 'Download Exported Assets'
+            inputs:
+              buildType: 'current'
+              downloadType: 'specific'
+              itemPattern: 'fabric-assets/**'
+              downloadPath: '$(Build.ArtifactStagingDirectory)'
+
+          - task: PowerShell@2
+            displayName: 'Create Deployment Package'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $packagePath = "$(Build.ArtifactStagingDirectory)/deployment-package"
+                New-Item -ItemType Directory -Path $packagePath -Force | Out-Null
+                
+                # Copy assets
+                Copy-Item -Path "$(Build.ArtifactStagingDirectory)/fabric-assets/*" -Destination $packagePath -Recurse -Force
+                
+                # Copy scripts
+                Copy-Item -Path "$(Build.SourcesDirectory)/scripts/*" -Destination "$packagePath/scripts" -Recurse -Force
+                
+                # Copy configs (sanitize if needed)
+                Copy-Item -Path "$(Build.SourcesDirectory)/config/*" -Destination "$packagePath/config" -Recurse -Force
+                
+                Write-Host "Deployment package created at: $packagePath"
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Deployment Package'
+            inputs:
+              pathToPublish: '$(Build.ArtifactStagingDirectory)/deployment-package'
+              artifactName: 'deployment-package'
+              publishLocation: 'Container'

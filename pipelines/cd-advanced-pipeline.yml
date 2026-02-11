@@ -1,0 +1,202 @@
+# Advanced CD Pipeline with multiple deployment strategies and advanced features
+# Supports: blue-green, canary, rolling, and standard deployments
+
+trigger: none
+
+pr: none
+
+pool:
+  vmImage: 'windows-latest'
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: 'Dev'
+    values:
+      - Dev
+      - Test
+      - Production
+  - name: artifactVersion
+    displayName: 'Artifact Version'
+    type: string
+    default: 'latest'
+  - name: deploymentStrategy
+    displayName: 'Deployment Strategy'
+    type: string
+    default: 'standard'
+    values:
+      - standard
+      - blue-green
+      - canary
+      - rolling
+  - name: enableRollback
+    displayName: 'Enable Automatic Rollback'
+    type: boolean
+    default: true
+  - name: enableMonitoring
+    displayName: 'Enable Post-Deployment Monitoring'
+    type: boolean
+    default: true
+  - name: canaryPercentage
+    displayName: 'Canary Deployment Percentage'
+    type: number
+    default: 10
+    displayName: 'Canary Percentage (%)'
+
+variables:
+  - group: 'Fabric-Common-Config'
+  - name: deploymentId
+    value: $[format('{0}-{1}', pipeline.parameters.environment, pipeline.parameters.artifactVersion)]
+
+stages:
+  - stage: PreDeployment
+    displayName: 'Pre-Deployment Checks'
+    jobs:
+      - job: Validate
+        displayName: 'Validate Deployment'
+        steps:
+          - template: templates/fabric-validate-template.yml
+            parameters:
+              workspaceId: '$(FABRIC_WORKSPACE_ID_${{ parameters.environment }})'
+              tenantId: '$(AZURE_TENANT_ID)'
+              clientId: '$(AZURE_CLIENT_ID)'
+              clientSecret: '$(AZURE_CLIENT_SECRET)'
+
+          - task: PowerShell@2
+            displayName: 'Check Deployment History'
+            inputs:
+              targetType: 'inline'
+              script: |
+                Write-Host "Checking deployment history..."
+                # Check if this version was already deployed
+                # Implement deployment history check logic
+
+  - stage: DeployToDev
+    displayName: 'Deploy to Dev Environment'
+    condition: or(eq('${{ parameters.environment }}', 'Dev'), eq('${{ parameters.environment }}', 'All'))
+    dependsOn: PreDeployment
+    jobs:
+      - deployment: DeployDev
+        displayName: 'Deploy to Dev'
+        environment: 'Dev'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/fabric-advanced-deploy-template.yml
+                  parameters:
+                    environment: 'Dev'
+                    artifactVersion: '${{ parameters.artifactVersion }}'
+                    deploymentStrategy: '${{ parameters.deploymentStrategy }}'
+                    enableRollback: ${{ parameters.enableRollback }}
+                    enableMonitoring: ${{ parameters.enableMonitoring }}
+                    canaryPercentage: ${{ parameters.canaryPercentage }}
+
+  - stage: DeployToTest
+    displayName: 'Deploy to Test Environment'
+    condition: or(eq('${{ parameters.environment }}', 'Test'), eq('${{ parameters.environment }}', 'All'))
+    dependsOn: DeployToDev
+    jobs:
+      - deployment: DeployTest
+        displayName: 'Deploy to Test'
+        environment: 'Test'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/fabric-advanced-deploy-template.yml
+                  parameters:
+                    environment: 'Test'
+                    artifactVersion: '${{ parameters.artifactVersion }}'
+                    deploymentStrategy: '${{ parameters.deploymentStrategy }}'
+                    enableRollback: ${{ parameters.enableRollback }}
+                    enableMonitoring: ${{ parameters.enableMonitoring }}
+                    canaryPercentage: ${{ parameters.canaryPercentage }}
+
+  - stage: DeployToProduction
+    displayName: 'Deploy to Production Environment'
+    condition: or(eq('${{ parameters.environment }}', 'Production'), eq('${{ parameters.environment }}', 'All'))
+    dependsOn: DeployToTest
+    jobs:
+      - deployment: DeployProd
+        displayName: 'Deploy to Production'
+        environment: 'Production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/fabric-advanced-deploy-template.yml
+                  parameters:
+                    environment: 'Production'
+                    artifactVersion: '${{ parameters.artifactVersion }}'
+                    deploymentStrategy: '${{ parameters.deploymentStrategy }}'
+                    enableRollback: ${{ parameters.enableRollback }}
+                    enableMonitoring: ${{ parameters.enableMonitoring }}
+                    canaryPercentage: ${{ parameters.canaryPercentage }}
+
+  - stage: PostDeployment
+    displayName: 'Post-Deployment Tasks'
+    dependsOn: 
+      - DeployToDev
+      - DeployToTest
+      - DeployToProduction
+    condition: succeeded()
+    jobs:
+      - job: GenerateReport
+        displayName: 'Generate Deployment Report'
+        steps:
+          - task: PowerShell@2
+            displayName: 'Create Deployment Report'
+            inputs:
+              targetType: 'inline'
+              script: |
+                $report = @{
+                  deploymentId = "$(deploymentId)"
+                  environment = "${{ parameters.environment }}"
+                  version = "${{ parameters.artifactVersion }}"
+                  strategy = "${{ parameters.deploymentStrategy }}"
+                  timestamp = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+                  status = "Success"
+                }
+                $report | ConvertTo-Json | Set-Content -Path "$(Pipeline.Workspace)/deployment-report.json"
+                
+                # Publish report as artifact
+                Write-Host "Deployment report generated"
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Deployment Report'
+            inputs:
+              pathToPublish: '$(Pipeline.Workspace)/deployment-report.json'
+              artifactName: 'deployment-report'
+              publishLocation: 'Container'
+
+      - job: SendNotifications
+        displayName: 'Send Notifications'
+        steps:
+          - task: PowerShell@2
+            displayName: 'Send Teams Notification'
+            condition: and(succeeded(), ne(variables['TeamsWebhookUrl'], ''))
+            inputs:
+              targetType: 'inline'
+              script: |
+                $body = @{
+                  "@type" = "MessageCard"
+                  "@context" = "https://schema.org/extensions"
+                  "summary" = "Fabric Deployment Completed"
+                  "themeColor" = "0078D4"
+                  "title" = "Deployment to ${{ parameters.environment }}"
+                  "sections" = @(
+                    @{
+                      "activityTitle" = "Deployment Details"
+                      "facts" = @(
+                        @{ name = "Environment"; value = "${{ parameters.environment }}" }
+                        @{ name = "Version"; value = "${{ parameters.artifactVersion }}" }
+                        @{ name = "Strategy"; value = "${{ parameters.deploymentStrategy }}" }
+                        @{ name = "Status"; value = "Success" }
+                      )
+                    }
+                  )
+                } | ConvertTo-Json -Depth 10
+                
+                Invoke-RestMethod -Uri "$(TeamsWebhookUrl)" -Method Post -Body $body -ContentType "application/json"

@@ -1,0 +1,74 @@
+# CD Pipeline for Microsoft Fabric
+# Deploys to Dev, Test, and Production environments
+
+trigger: none
+
+pr: none
+
+pool:
+  vmImage: 'windows-latest'
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: 'Dev'
+    values:
+      - Dev
+      - Test
+      - Production
+  - name: artifactVersion
+    displayName: 'Artifact Version'
+    type: string
+    default: 'latest'
+
+stages:
+  - stage: DeployToDev
+    displayName: 'Deploy to Dev Environment'
+    condition: or(eq('${{ parameters.environment }}', 'Dev'), eq('${{ parameters.environment }}', 'All'))
+    jobs:
+      - deployment: DeployDev
+        displayName: 'Deploy to Dev'
+        environment: 'Dev'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/fabric-deploy-template.yml
+                  parameters:
+                    environment: 'Dev'
+                    artifactVersion: '${{ parameters.artifactVersion }}'
+
+  - stage: DeployToTest
+    displayName: 'Deploy to Test Environment'
+    condition: or(eq('${{ parameters.environment }}', 'Test'), eq('${{ parameters.environment }}', 'All'))
+    dependsOn: DeployToDev
+    jobs:
+      - deployment: DeployTest
+        displayName: 'Deploy to Test'
+        environment: 'Test'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/fabric-deploy-template.yml
+                  parameters:
+                    environment: 'Test'
+                    artifactVersion: '${{ parameters.artifactVersion }}'
+
+  - stage: DeployToProduction
+    displayName: 'Deploy to Production Environment'
+    condition: or(eq('${{ parameters.environment }}', 'Production'), eq('${{ parameters.environment }}', 'All'))
+    dependsOn: DeployToTest
+    jobs:
+      - deployment: DeployProd
+        displayName: 'Deploy to Production'
+        environment: 'Production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: templates/fabric-deploy-template.yml
+                  parameters:
+                    environment: 'Production'
+                    artifactVersion: '${{ parameters.artifactVersion }}'

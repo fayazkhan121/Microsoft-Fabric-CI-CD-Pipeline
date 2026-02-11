@@ -1,0 +1,75 @@
+# Template for validating Fabric deployments
+# Can be used in pre-deployment validation stages
+
+parameters:
+  - name: workspaceId
+    type: string
+  - name: tenantId
+    type: string
+  - name: clientId
+    type: string
+  - name: clientSecret
+    type: string
+
+steps:
+  - task: AzurePowerShell@5
+    displayName: 'Authenticate to Azure'
+    inputs:
+      azureSubscription: '$(AzureServiceConnection)'
+      ScriptType: 'InlineScript'
+      Inline: |
+        az login --service-principal `
+          --username "${{ parameters.clientId }}" `
+          --password "${{ parameters.clientSecret }}" `
+          --tenant "${{ parameters.tenantId }}"
+
+  - task: PowerShell@2
+    displayName: 'Validate Workspace Access'
+    inputs:
+      targetType: 'inline'
+      script: |
+        $workspaceId = "${{ parameters.workspaceId }}"
+        $accessToken = az account get-access-token --resource "https://analysis.windows.net/powerbi/api" --query accessToken -o tsv
+        
+        $headers = @{
+          "Authorization" = "Bearer $accessToken"
+          "Content-Type" = "application/json"
+        }
+        
+        try {
+          $workspaceUrl = "https://api.fabric.microsoft.com/v1/workspaces/$workspaceId"
+          $response = Invoke-RestMethod -Uri $workspaceUrl -Method Get -Headers $headers
+          Write-Host "✓ Workspace access validated: $($response.displayName)"
+        }
+        catch {
+          Write-Error "Failed to access workspace: $_"
+          exit 1
+        }
+
+  - task: PowerShell@2
+    displayName: 'Validate Workspace Capacity'
+    inputs:
+      targetType: 'inline'
+      script: |
+        $workspaceId = "${{ parameters.workspaceId }}"
+        $accessToken = az account get-access-token --resource "https://analysis.windows.net/powerbi/api" --query accessToken -o tsv
+        
+        $headers = @{
+          "Authorization" = "Bearer $accessToken"
+          "Content-Type" = "application/json"
+        }
+        
+        try {
+          $workspaceUrl = "https://api.fabric.microsoft.com/v1/workspaces/$workspaceId"
+          $workspace = Invoke-RestMethod -Uri $workspaceUrl -Method Get -Headers $headers
+          
+          if ($workspace.capacityId) {
+            Write-Host "✓ Workspace has capacity assigned: $($workspace.capacityId)"
+          } else {
+            Write-Warning "Workspace does not have a capacity assigned"
+          }
+        }
+        catch {
+          Write-Error "Failed to validate workspace capacity: $_"
+          exit 1
+        }

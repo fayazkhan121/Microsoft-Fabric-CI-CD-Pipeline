@@ -1,0 +1,22 @@
+{
+  "workspaces": [
+    {
+      "id": "your-dev-workspace-id",
+      "name": "Dev Workspace",
+      "environment": "Dev",
+      "description": "Development environment workspace"
+    },
+    {
+      "id": "your-test-workspace-id",
+      "name": "Test Workspace",
+      "environment": "Test",
+      "description": "Test environment workspace"
+    },
+    {
+      "id": "your-prod-workspace-id",
+      "name": "Production Workspace",
+      "environment": "Production",
+      "description": "Production environment workspace"
+    }
+  ]
+}
